@@ -14,7 +14,6 @@
  * 这条 dylib 的约束：不建视图、不读配置、端口连不上就静默失败 —— 它会挂进很多 App，
  * 任何一次异常都是「某个 App 打字就闪退」。
  */
-
 static CFMessagePortRef gAxsDeskCatKeyPort = NULL;
 static CFTimeInterval gAxsDeskCatKeyPortFailedAt = 0;
 
@@ -92,13 +91,21 @@ static NSString *axs_deskcat_keys_codeForText(NSString *text, BOOL *needsShift) 
     return nil;
 }
 
-%hook UIKeyboardImpl
+// 同一个字符可能先后经过 insertText:withAlternativePredictions: 和 insertText:，
+// 用时间戳去重，避免一次按键在猫身上压两下。
+static CFTimeInterval gAxsDeskCatLastEmit = 0;
+static NSString *gAxsDeskCatLastCode = nil;
 
-- (void)insertText:(NSString *)text {
-    %orig;
+static void axs_deskcat_keys_emit_text(NSString *text) {
+    if (![text isKindOfClass:[NSString class]]) return;
     BOOL needsShift = NO;
     NSString *code = axs_deskcat_keys_codeForText(text, &needsShift);
     if (!code) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if ([code isEqualToString:gAxsDeskCatLastCode] && now - gAxsDeskCatLastEmit < 0.03) return;
+    gAxsDeskCatLastCode = code;
+    gAxsDeskCatLastEmit = now;
+
     if (needsShift) axs_deskcat_keys_send(@"ShiftLeft", YES);
     axs_deskcat_keys_tap(code);
     if (needsShift) {
@@ -107,6 +114,20 @@ static NSString *axs_deskcat_keys_codeForText(NSString *text, BOOL *needsShift) 
             axs_deskcat_keys_send(@"ShiftLeft", NO);
         });
     }
+}
+
+%hook UIKeyboardImpl
+
+// iOS 16.5 上真实存在的是带预测参数的版本（16.5-api/UIKeyboardImpl.h:1035），
+// 无参的 insertText: 只在更老的系统里有，所以两个都挂。
+- (void)insertText:(id)text withAlternativePredictions:(id)predictions {
+    %orig;
+    axs_deskcat_keys_emit_text(text);
+}
+
+- (void)insertText:(NSString *)text {
+    %orig;
+    axs_deskcat_keys_emit_text(text);
 }
 
 - (void)deleteBackward {

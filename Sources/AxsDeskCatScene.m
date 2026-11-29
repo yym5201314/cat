@@ -24,6 +24,27 @@ static SCNVector3 axs_cat_v(CGFloat x, CGFloat y, CGFloat z) {
     return SCNVector3Make((float)x, (float)y, (float)z);
 }
 
+/// 按键 code → 头顶冒出来的那个字符；画不出来的键（空格、退格、Shift）返回 nil。
+static NSString *axs_cat_bubbleText(NSString *code) {
+    if (code.length == 4 && [code hasPrefix:@"Key"]) {
+        return [[code substringFromIndex:3] lowercaseString];
+    }
+    if (code.length == 6 && [code hasPrefix:@"Digit"]) {
+        return [code substringFromIndex:5];
+    }
+    static NSDictionary<NSString *, NSString *> *symbols;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        symbols = @{
+            @"Comma" : @",", @"Period" : @".", @"Slash" : @"/",
+            @"Semicolon" : @";", @"Quote" : @"'", @"Minus" : @"-",
+            @"Equal" : @"=", @"BracketLeft" : @"[", @"BracketRight" : @"]",
+            @"Backslash" : @"\\", @"Backquote" : @"`",
+        };
+    });
+    return symbols[code];
+}
+
 /// 毛色表照抄 cat.js 的 COATS：fur 主体、patch 白肚皮/口鼻、line 深色线、
 /// eye 眼睛、whisker 胡须、stripe 尾巴条纹、inner 耳朵内侧。
 static NSDictionary<NSString *, NSNumber *> *axs_cat_palette(NSString *coat) {
@@ -129,6 +150,8 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 @property (nonatomic, strong) SCNNode *axs_deskcat_earRight;
 @property (nonatomic, strong) SCNNode *axs_deskcat_desk;
 @property (nonatomic, strong) SCNNode *axs_deskcat_zzz;
+@property (nonatomic, strong) SCNNode *axs_deskcat_bubble;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, SCNNode *> *axs_deskcat_keyNodes;
 @property (nonatomic, strong) NSMutableArray<SCNNode *> *axs_deskcat_eyeContainers;
 @property (nonatomic, strong) NSMutableArray<SCNNode *> *axs_deskcat_tailSegments;
 
@@ -138,10 +161,14 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 - (void)axs_buildCat;
 - (void)axs_buildDesk;
 - (void)axs_buildSleepMarks;
+- (void)axs_buildBubble;
 - (void)axs_noteInteraction;
 - (void)axs_wake;
 - (void)axs_fallAsleep;
 - (void)axs_aimAtPoint:(CGPoint)point;
+- (void)axs_playAct:(NSString *)name;
+- (void)axs_flashKey:(NSString *)code;
+- (void)axs_showBubble:(NSString *)text;
 - (void)axs_tick:(CGFloat)dt;
 
 @end
@@ -159,11 +186,16 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     CGFloat _pawPress;
     CGFloat _pawTarget;
     CGFloat _sleepMinutes;
+    CGFloat _gazeTimer;
+    CGFloat _idleActTimer;
+    NSTimeInterval _typingUntil;
     BOOL _sleeping;
     BOOL _acting;
+    BOOL _pointerDown;
     NSTimeInterval _actingUntil;
     NSTimeInterval _happyUntil;
     NSTimeInterval _lastInteraction;
+    NSMutableSet<NSString *> *_litKeys;
 }
 
 #pragma mark - 构造
@@ -185,9 +217,13 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
         _axs_deskcat_stripeNodes = [NSMutableArray array];
         _axs_deskcat_eyeContainers = [NSMutableArray array];
         _axs_deskcat_tailSegments = [NSMutableArray array];
+        _axs_deskcat_keyNodes = [NSMutableDictionary dictionary];
+        _litKeys = [NSMutableSet set];
         _sleepMinutes = 15.0;
         _blinkCooldown = 2.0;
         _earTwitchTimer = 3.0;
+        _gazeTimer = 1.2;
+        _idleActTimer = 14.0;
         _lastInteraction = CACurrentMediaTime();
     }
     return self;
@@ -219,6 +255,7 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     [self axs_buildCat];
     [self axs_buildDesk];
     [self axs_buildSleepMarks];
+    [self axs_buildBubble];
 
     [self axs_deskcat_setCoat:@"tuxedo"];
 }
@@ -424,16 +461,29 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     [self.axs_deskcat_root addChildNode:desk];
     self.axs_deskcat_desk = desk;
 
-    SCNNode *board = axs_cat_box(0.46, 0.022, 0.155, 0.008, axs_cat_color(0x23252b));
+    SCNNode *board = axs_cat_box(0.47, 0.022, 0.175, 0.008, axs_cat_color(0x23252b));
     board.position = axs_cat_v(0, 0.012, 0);
     [desk addChildNode:board];
 
+    // 四行十列，键位和真实键盘对应，按键时能按 code 精确点亮。
+    NSArray<NSArray<NSString *> *> *rows = @[
+        @[@"Digit1", @"Digit2", @"Digit3", @"Digit4", @"Digit5",
+          @"Digit6", @"Digit7", @"Digit8", @"Digit9", @"Digit0"],
+        @[@"KeyQ", @"KeyW", @"KeyE", @"KeyR", @"KeyT",
+          @"KeyY", @"KeyU", @"KeyI", @"KeyO", @"KeyP"],
+        @[@"KeyA", @"KeyS", @"KeyD", @"KeyF", @"KeyG",
+          @"KeyH", @"KeyJ", @"KeyK", @"KeyL", @"Semicolon"],
+        @[@"KeyZ", @"KeyX", @"KeyC", @"KeyV", @"KeyB",
+          @"KeyN", @"KeyM", @"Comma", @"Period", @"Slash"],
+    ];
     UIColor *keyColor = axs_cat_color(0xe9ebb6);
-    for (NSInteger row = 0; row < 3; row++) {
-        for (NSInteger column = 0; column < 9; column++) {
-            SCNNode *key = axs_cat_box(0.036, 0.014, 0.032, 0.004, keyColor);
-            key.position = axs_cat_v(-0.176 + column * 0.044, 0.030, -0.045 + row * 0.045);
+    for (NSInteger row = 0; row < (NSInteger)rows.count; row++) {
+        NSArray<NSString *> *codes = rows[row];
+        for (NSInteger column = 0; column < (NSInteger)codes.count; column++) {
+            SCNNode *key = axs_cat_box(0.032, 0.014, 0.030, 0.004, keyColor);
+            key.position = axs_cat_v(-0.180 + column * 0.040, 0.030, -0.060 + row * 0.040);
             [desk addChildNode:key];
+            self.axs_deskcat_keyNodes[codes[column]] = key;
         }
     }
 
@@ -445,6 +495,23 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     SCNNode *wheel = axs_cat_box(0.006, 0.006, 0.05, 0.002, axs_cat_color(0x8d8d86));
     wheel.position = axs_cat_v(0.33, 0.056, 0.02);
     [desk addChildNode:wheel];
+}
+
+// 头顶飘出来的那个字符：敲什么就冒什么。
+- (void)axs_buildBubble {
+    SCNText *text = [SCNText textWithString:@"a" extrusionDepth:0.0];
+    text.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold];
+    SCNMaterial *material = [SCNMaterial material];
+    material.diffuse.contents = [UIColor colorWithRed:1.0 green:0.86 blue:0.46 alpha:1.0];
+    material.lightingModelName = SCNLightingModelConstant;
+    text.materials = @[ material ];
+    SCNNode *node = [SCNNode nodeWithGeometry:text];
+    node.scale = axs_cat_v(0.0042, 0.0042, 0.0042);
+    node.position = axs_cat_v(0.26, 1.00, 0.12);
+    node.hidden = YES;
+    node.opacity = 0.0;
+    [self.axs_deskcat_root addChildNode:node];
+    self.axs_deskcat_bubble = node;
 }
 
 - (void)axs_buildSleepMarks {
@@ -492,8 +559,50 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 }
 
 - (void)axs_deskcat_setPressedKeys:(NSSet<NSString *> *)keys {
-    _pawTarget = keys.count ? -0.030 : 0.0;
-    if (keys.count) [self axs_noteInteraction];
+    _pawTarget = keys.count ? -0.060 : 0.0;
+    if (!keys.count) {
+        _litKeys = [NSMutableSet set];
+        return;
+    }
+    // 控制器每次给的是「当前按住的全部键」，只有这次新按下的才闪一下。
+    NSMutableSet<NSString *> *current = [NSMutableSet setWithSet:keys];
+    NSMutableSet<NSString *> *fresh = [NSMutableSet setWithSet:current];
+    [fresh minusSet:_litKeys];
+    _litKeys = current;
+    _typingUntil = CACurrentMediaTime() + 0.9;
+    [self axs_noteInteraction];
+    for (NSString *code in fresh) [self axs_flashKey:code];
+}
+
+- (void)axs_flashKey:(NSString *)code {
+    SCNNode *key = self.axs_deskcat_keyNodes[code];
+    if (key.geometry.firstMaterial) {
+        SCNMaterial *material = key.geometry.firstMaterial;
+        material.emission.contents = [UIColor colorWithRed:1.0 green:0.66 blue:0.18 alpha:1.0];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            material.emission.contents = [UIColor blackColor];
+        });
+    }
+    [self axs_showBubble:axs_cat_bubbleText(code)];
+}
+
+- (void)axs_showBubble:(NSString *)text {
+    SCNText *geometry = (SCNText *)self.axs_deskcat_bubble.geometry;
+    if (!text.length || ![geometry isKindOfClass:[SCNText class]]) return;
+    geometry.string = text;
+    SCNNode *node = self.axs_deskcat_bubble;
+    [node removeAllActions];
+    node.hidden = NO;
+    node.opacity = 0.0;
+    node.position = axs_cat_v(0.26, 1.00, 0.12);
+    SCNAction *fade = [SCNAction sequence:@[
+        [SCNAction fadeInWithDuration:0.06],
+        [SCNAction waitForDuration:0.10],
+        [SCNAction fadeOutWithDuration:0.42],
+        [SCNAction runBlock:^(SCNNode *n) { n.hidden = YES; } queue:dispatch_get_main_queue()],
+    ]];
+    [node runAction:[SCNAction group:@[ fade, [SCNAction moveByX:0.0 y:0.10 z:0.0 duration:0.58] ]]];
 }
 
 - (void)setAxs_deskcat_paused:(BOOL)paused {
@@ -520,6 +629,7 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 #pragma mark - 触摸
 
 - (void)axs_deskcat_pointerDownAtPoint:(CGPoint)point {
+    _pointerDown = YES;
     [self axs_noteInteraction];
     [self axs_aimAtPoint:point];
     _happyUntil = CACurrentMediaTime() + 1.1;
@@ -530,6 +640,7 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 }
 
 - (void)axs_deskcat_pointerUpAtPoint:(CGPoint)point {
+    _pointerDown = NO;
     [self axs_aimAtPoint:point];
 }
 
@@ -558,6 +669,11 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 
 - (void)axs_deskcat_performAct:(NSString *)name {
     [self axs_noteInteraction];
+    [self axs_playAct:name];
+}
+
+// 自己给自己找点事做：不刷新交互时间，所以不会阻止它自己睡着。
+- (void)axs_playAct:(NSString *)name {
     _acting = YES;
     _actingUntil = CACurrentMediaTime() + 2.0;
 
@@ -623,22 +739,26 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
         [self axs_fallAsleep];
     }
 
-    CGFloat breatheSpeed = _sleeping ? 1.1 : 2.4;
-    CGFloat breatheDepth = _sleeping ? 0.020 : 0.012;
+    BOOL typing = now < _typingUntil;
+    CGFloat breatheSpeed = _sleeping ? 1.2 : 2.6;
+    CGFloat breatheDepth = _sleeping ? 0.030 : 0.020;
 
     if (!_acting) {
         CGFloat breathe = 1.0 + breatheDepth * (CGFloat)sin(_clock * breatheSpeed);
         self.axs_deskcat_torso.scale = axs_cat_v(1.0, 1.02 * breathe, 0.86);
     }
+    // 脑袋跟着呼吸轻微上下浮动，不然整只猫像一张静止的图。
+    self.axs_deskcat_head.position =
+        axs_cat_v(0, kAxsCatHeadY + 0.012 * (CGFloat)sin(_clock * 1.7), kAxsCatHeadZ);
 
     // 尾巴摆动
     NSUInteger index = 0;
     for (SCNNode *segment in self.axs_deskcat_tailSegments) {
-        CGFloat phase = _clock * (_sleeping ? 0.8 : 1.8) - index * 0.42;
-        CGFloat amplitude = 0.16 / (1.0 + index * 0.28);
+        CGFloat phase = _clock * (_sleeping ? 1.0 : 2.6) - index * 0.42;
+        CGFloat amplitude = 0.42 / (1.0 + index * 0.26);
         SCNVector3 euler = segment.eulerAngles;
         if (index == 0) {
-            euler.x = -0.55f + (float)(0.04 * sin(phase));
+            euler.x = -0.55f + (float)(0.10 * sin(phase));
         } else {
             euler.z = (float)((index % 2 == 0 ? 0.10 : -0.10) + amplitude * sin(phase));
         }
@@ -646,13 +766,36 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
         index += 1;
     }
 
+    // 视线：打字时低头看键盘，手指按着时跟手指，其余时间自己东张西望。
+    if (typing) {
+        _lookTargetX = 0.18;
+        _lookTargetY = -0.62;
+    } else if (!_pointerDown) {
+        _gazeTimer -= dt;
+        if (_gazeTimer <= 0.0) {
+            _gazeTimer = 2.6 + (CGFloat)arc4random_uniform(400) / 100.0;
+            _lookTargetX = ((CGFloat)arc4random_uniform(201) - 100.0) / 100.0 * 0.55;
+            _lookTargetY = ((CGFloat)arc4random_uniform(121) - 60.0) / 100.0 * 0.35;
+        }
+    }
+
+    // 没人理它的时候，自己伸懒腰 / 洗脸 / 打个滚。
+    _idleActTimer -= dt;
+    if (_idleActTimer <= 0.0) {
+        _idleActTimer = 16.0 + (CGFloat)arc4random_uniform(2400) / 100.0;
+        if (!_sleeping && !_acting && !typing && !_pointerDown) {
+            NSArray<NSString *> *acts = @[@"stretch", @"groom", @"roll", @"stretch"];
+            [self axs_playAct:acts[arc4random_uniform((uint32_t)acts.count)]];
+        }
+    }
+
     // 头部：看向手指 / 睡着时垂头
     CGFloat lookEase = MIN(1.0, dt * 5.0);
     _lookX += (_lookTargetX - _lookX) * lookEase;
     _lookY += (_lookTargetY - _lookY) * lookEase;
     if (!_acting) {
-        CGFloat headX = _sleeping ? 0.26 : (-0.05 - _lookY * 0.16);
-        CGFloat headY = _sleeping ? 0.10 : _lookX * 0.42;
+        CGFloat headX = _sleeping ? 0.26 : (-0.05 - _lookY * 0.28);
+        CGFloat headY = _sleeping ? 0.10 : _lookX * 0.55;
         self.axs_deskcat_head.eulerAngles = axs_cat_v(headX, headY, 0);
     }
 
@@ -687,7 +830,7 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     // 耳朵偶尔抖一下
     _earTwitchTimer -= dt;
     if (_earTwitchTimer <= 0.0) {
-        _earTwitchTimer = 3.4 + (CGFloat)arc4random_uniform(400) / 100.0;
+        _earTwitchTimer = 2.6 + (CGFloat)arc4random_uniform(400) / 100.0;
         SCNAction *twitch = [SCNAction rotateByX:0 y:0 z:0.16 duration:0.09];
         SCNAction *back = [SCNAction rotateByX:0 y:0 z:-0.16 duration:0.16];
         SCNNode *ear = (arc4random_uniform(2) == 0) ? self.axs_deskcat_earLeft : self.axs_deskcat_earRight;
