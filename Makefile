@@ -23,7 +23,7 @@ AxsDeskCat_LIBRARIES = substrate
 
 # 键盘发送端：极轻，只挂到会打字的 App 进程（见 AxsDeskCatKeys.plist）。
 AxsDeskCatKeys_FILES = Hooks/AxsDeskCatKeys.xm
-AxsDeskCatKeys_CFLAGS = -fobjc-arc -I./Headers
+AxsDeskCatKeys_CFLAGS = -fobjc-arc -I./Headers -I./Sources
 AxsDeskCatKeys_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
 AxsDeskCatKeys_LIBRARIES = substrate
 

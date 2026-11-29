@@ -3,14 +3,20 @@
 <plist version="1.0">
 <dict>
     <!-- 软键盘输入发生在「正在打字的那个 App 进程」内，所以这条 dylib 必须挂进 App。
-         UIKit 的 bundle id 命中所有加载 UIKit 的进程（含第三方 App 和 SpringBoard），
-         比逐个列举 App 白名单省事；dylib 本身只在按键回调里发一条 CFMessagePort 消息，
-         端口连不上就什么都不做。 -->
+         com.apple.UIKit 命中所有加载 UIKit 的进程（含第三方 App 和 SpringBoard）；
+         后面几个是保险，万一哪套注入器不认框架级过滤，至少常用 App 还能用。 -->
     <key>Filter</key>
     <dict>
         <key>Bundles</key>
         <array>
             <string>com.apple.UIKit</string>
+            <string>com.apple.springboard</string>
+            <string>com.apple.mobilesafari</string>
+            <string>com.apple.MobileSMS</string>
+            <string>com.apple.mobilenotes</string>
+            <string>com.apple.mobilemail</string>
+            <string>com.apple.Preferences</string>
+            <string>com.tencent.xin</string>
         </array>
     </dict>
 </dict>

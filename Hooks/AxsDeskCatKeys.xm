@@ -3,6 +3,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #import "AxsDeskCatPrivate.h"
+#import "AxsDeskCatKeyCodes.h"
 
 /**
  * 键盘发送端（挂到 App 进程，见 AxsDeskCatKeys.plist）。
@@ -28,6 +29,14 @@ static CFMessagePortRef axs_deskcat_keys_port(void) {
 
 static void axs_deskcat_keys_send(NSString *code, BOOL down) {
     if (code.length == 0) return;
+
+    // 通道一：Darwin 通知，方向和 code 都编在名字里。App 沙盒不拦 notify_post，
+    // 微信这类第三方 App 也能送到 SpringBoard。
+    CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                         (__bridge CFStringRef)axs_deskcat_key_notification_name(code, down),
+                                         NULL, NULL, true);
+
+    // 通道二：CFMessagePort，能连上时延迟更低；连不上就算了。
     CFMessagePortRef port = axs_deskcat_keys_port();
     if (!port) return;
     NSString *message = [NSString stringWithFormat:@"%@%@", down ? @"d:" : @"u:", code];

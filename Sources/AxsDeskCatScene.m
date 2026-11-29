@@ -12,6 +12,7 @@
 
 static const CGFloat kAxsCatHeadY = 0.72;
 static const CGFloat kAxsCatHeadZ = 0.02;
+static const NSUInteger kAxsCatBubbleCount = 5;
 
 static UIColor *axs_cat_color(uint32_t rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0
@@ -146,11 +147,15 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 @property (nonatomic, strong) SCNNode *axs_deskcat_torso;
 @property (nonatomic, strong) SCNNode *axs_deskcat_pawLeft;
 @property (nonatomic, strong) SCNNode *axs_deskcat_pawRight;
+@property (nonatomic, strong) SCNNode *axs_deskcat_legLeft;
+@property (nonatomic, strong) SCNNode *axs_deskcat_legRight;
 @property (nonatomic, strong) SCNNode *axs_deskcat_earLeft;
 @property (nonatomic, strong) SCNNode *axs_deskcat_earRight;
 @property (nonatomic, strong) SCNNode *axs_deskcat_desk;
 @property (nonatomic, strong) SCNNode *axs_deskcat_zzz;
-@property (nonatomic, strong) SCNNode *axs_deskcat_bubble;
+@property (nonatomic, strong) NSMutableArray<SCNNode *> *axs_deskcat_bubbles;
+@property (nonatomic, strong) NSMutableArray<SCNText *> *axs_deskcat_bubbleTexts;
+@property (nonatomic, assign) NSUInteger axs_deskcat_bubbleIndex;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, SCNNode *> *axs_deskcat_keyNodes;
 @property (nonatomic, strong) NSMutableArray<SCNNode *> *axs_deskcat_eyeContainers;
 @property (nonatomic, strong) NSMutableArray<SCNNode *> *axs_deskcat_tailSegments;
@@ -161,14 +166,17 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 - (void)axs_buildCat;
 - (void)axs_buildDesk;
 - (void)axs_buildSleepMarks;
-- (void)axs_buildBubble;
+- (void)axs_buildBubblePool;
 - (void)axs_noteInteraction;
 - (void)axs_wake;
 - (void)axs_fallAsleep;
 - (void)axs_aimAtPoint:(CGPoint)point;
 - (void)axs_playAct:(NSString *)name;
 - (void)axs_flashKey:(NSString *)code;
-- (void)axs_showBubble:(NSString *)text;
+- (void)axs_reachKey:(SCNNode *)key;
+- (void)axs_movePaw:(SCNNode *)paw leg:(SCNNode *)leg to:(SCNVector3)target
+               rest:(SCNVector3)rest ease:(CGFloat)ease;
+- (void)axs_popBubble:(NSString *)text at:(SCNVector3)position;
 - (void)axs_tick:(CGFloat)dt;
 
 @end
@@ -183,12 +191,16 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     CGFloat _lookY;
     CGFloat _lookTargetX;
     CGFloat _lookTargetY;
-    CGFloat _pawPress;
-    CGFloat _pawTarget;
     CGFloat _sleepMinutes;
     CGFloat _gazeTimer;
     CGFloat _idleActTimer;
     NSTimeInterval _typingUntil;
+    SCNVector3 _pawRestLeft;
+    SCNVector3 _pawRestRight;
+    SCNVector3 _pawTargetLeft;
+    SCNVector3 _pawTargetRight;
+    NSTimeInterval _pawUntilLeft;
+    NSTimeInterval _pawUntilRight;
     BOOL _sleeping;
     BOOL _acting;
     BOOL _pointerDown;
@@ -218,7 +230,13 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
         _axs_deskcat_eyeContainers = [NSMutableArray array];
         _axs_deskcat_tailSegments = [NSMutableArray array];
         _axs_deskcat_keyNodes = [NSMutableDictionary dictionary];
+        _axs_deskcat_bubbles = [NSMutableArray array];
+        _axs_deskcat_bubbleTexts = [NSMutableArray array];
         _litKeys = [NSMutableSet set];
+        _pawRestLeft = axs_cat_v(-0.13, 0.075, 0.19);
+        _pawRestRight = axs_cat_v(0.13, 0.075, 0.19);
+        _pawTargetLeft = _pawRestLeft;
+        _pawTargetRight = _pawRestRight;
         _sleepMinutes = 15.0;
         _blinkCooldown = 2.0;
         _earTwitchTimer = 3.0;
@@ -255,7 +273,7 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     [self axs_buildCat];
     [self axs_buildDesk];
     [self axs_buildSleepMarks];
-    [self axs_buildBubble];
+    [self axs_buildBubblePool];
 
     [self axs_deskcat_setCoat:@"tuxedo"];
 }
@@ -338,6 +356,8 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
         leg.position = axs_cat_v(0.13 * side, 0.16, 0.14);
         [self.axs_deskcat_root addChildNode:leg];
         [self.axs_deskcat_furNodes addObject:leg];
+        if (side < 0) self.axs_deskcat_legLeft = leg;
+        else self.axs_deskcat_legRight = leg;
 
         SCNNode *paw = axs_cat_sphere(0.075, patch);
         paw.position = axs_cat_v(0.13 * side, 0.075, 0.19);
@@ -497,21 +517,36 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     [desk addChildNode:wheel];
 }
 
-// 头顶飘出来的那个字符：敲什么就冒什么。
-- (void)axs_buildBubble {
-    SCNText *text = [SCNText textWithString:@"a" extrusionDepth:0.0];
-    text.font = [UIFont systemFontOfSize:22.0 weight:UIFontWeightBold];
-    SCNMaterial *material = [SCNMaterial material];
-    material.diffuse.contents = [UIColor colorWithRed:1.0 green:0.86 blue:0.46 alpha:1.0];
-    material.lightingModelName = SCNLightingModelConstant;
-    text.materials = @[ material ];
-    SCNNode *node = [SCNNode nodeWithGeometry:text];
-    node.scale = axs_cat_v(0.0042, 0.0042, 0.0042);
-    node.position = axs_cat_v(0.26, 1.00, 0.12);
-    node.hidden = YES;
-    node.opacity = 0.0;
-    [self.axs_deskcat_root addChildNode:node];
-    self.axs_deskcat_bubble = node;
+// 键帽上方飘的白色圆角气泡：敲什么就冒什么，按池子轮换，最多同时 5 个。
+- (void)axs_buildBubblePool {
+    for (NSUInteger i = 0; i < kAxsCatBubbleCount; i++) {
+        SCNNode *holder = [SCNNode node];
+        holder.hidden = YES;
+        holder.opacity = 0.0;
+
+        SCNPlane *plane = [SCNPlane planeWithWidth:0.105 height:0.105];
+        plane.cornerRadius = 0.026;
+        SCNMaterial *background = [SCNMaterial material];
+        background.diffuse.contents = [UIColor colorWithWhite:0.99 alpha:0.97];
+        background.lightingModelName = SCNLightingModelConstant;
+        plane.materials = @[ background ];
+        [holder addChildNode:[SCNNode nodeWithGeometry:plane]];
+
+        SCNText *text = [SCNText textWithString:@"A" extrusionDepth:0.0];
+        text.font = [UIFont systemFontOfSize:26.0 weight:UIFontWeightBold];
+        SCNMaterial *ink = [SCNMaterial material];
+        ink.diffuse.contents = [UIColor colorWithWhite:0.12 alpha:1.0];
+        ink.lightingModelName = SCNLightingModelConstant;
+        text.materials = @[ ink ];
+        SCNNode *textNode = [SCNNode nodeWithGeometry:text];
+        textNode.scale = axs_cat_v(0.0026, 0.0026, 0.0026);
+        textNode.position = axs_cat_v(-0.020, -0.030, 0.004);
+        [holder addChildNode:textNode];
+
+        [self.axs_deskcat_root addChildNode:holder];
+        [self.axs_deskcat_bubbles addObject:holder];
+        [self.axs_deskcat_bubbleTexts addObject:text];
+    }
 }
 
 - (void)axs_buildSleepMarks {
@@ -559,7 +594,6 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 }
 
 - (void)axs_deskcat_setPressedKeys:(NSSet<NSString *> *)keys {
-    _pawTarget = keys.count ? -0.060 : 0.0;
     if (!keys.count) {
         _litKeys = [NSMutableSet set];
         return;
@@ -576,33 +610,88 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 
 - (void)axs_flashKey:(NSString *)code {
     SCNNode *key = self.axs_deskcat_keyNodes[code];
-    if (key.geometry.firstMaterial) {
-        SCNMaterial *material = key.geometry.firstMaterial;
-        material.emission.contents = [UIColor colorWithRed:1.0 green:0.66 blue:0.18 alpha:1.0];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            material.emission.contents = [UIColor blackColor];
-        });
+    if (key) {
+        [self axs_reachKey:key];
+        if (key.geometry.firstMaterial) {
+            SCNMaterial *material = key.geometry.firstMaterial;
+            material.emission.contents = [UIColor colorWithRed:1.0 green:0.66 blue:0.18 alpha:1.0];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                material.emission.contents = [UIColor blackColor];
+            });
+        }
+    } else {
+        // 画不出来的键（空格、退格、Shift）也让右爪往键盘中间按一下，别一动不动。
+        _pawTargetRight = axs_cat_v(0.08, 0.070, 0.385);
+        _pawUntilRight = CACurrentMediaTime() + 0.16;
     }
-    [self axs_showBubble:axs_cat_bubbleText(code)];
+
+    NSString *text = axs_cat_bubbleText(code);
+    if (text.length == 0) return;
+    CGFloat kx = key ? key.position.x + self.axs_deskcat_desk.position.x : 0.0;
+    CGFloat ky = key ? key.position.y + self.axs_deskcat_desk.position.y : 0.03;
+    CGFloat kz = key ? key.position.z + self.axs_deskcat_desk.position.z : 0.33;
+    [self axs_popBubble:text at:axs_cat_v(kx, ky + 0.11, kz + 0.05)];
 }
 
-- (void)axs_showBubble:(NSString *)text {
-    SCNText *geometry = (SCNText *)self.axs_deskcat_bubble.geometry;
-    if (!text.length || ![geometry isKindOfClass:[SCNText class]]) return;
+- (void)axs_reachKey:(SCNNode *)key {
+    if (!key) return;
+    // key.position 是相对桌面的，桌面挂在 root 的 (0, 0, 0.33) 上。
+    CGFloat x = key.position.x + self.axs_deskcat_desk.position.x;
+    CGFloat z = key.position.z + self.axs_deskcat_desk.position.z + 0.015;
+    NSTimeInterval now = CACurrentMediaTime();
+    // 爪子落在键帽上方一点：再低就陷进键盘板里了。
+    SCNVector3 target = axs_cat_v(x, 0.070, z);
+    if (x < 0.0) {
+        _pawTargetLeft = target;
+        _pawUntilLeft = now + 0.16;
+    } else {
+        _pawTargetRight = target;
+        _pawUntilRight = now + 0.16;
+    }
+}
+
+- (void)axs_movePaw:(SCNNode *)paw leg:(SCNNode *)leg to:(SCNVector3)target
+               rest:(SCNVector3)rest ease:(CGFloat)ease {
+    if (!paw) return;
+    SCNVector3 p = paw.position;
+    p = SCNVector3Make(p.x + (target.x - p.x) * ease,
+                       p.y + (target.y - p.y) * ease,
+                       p.z + (target.z - p.z) * ease);
+    paw.position = p;
+    if (!leg) return;
+    // 腿只跟一半，看起来是伸出去够键，而不是爪子飞出去。
+    CGFloat side = (paw == self.axs_deskcat_pawLeft) ? -0.13 : 0.13;
+    leg.position = axs_cat_v(side + (p.x - rest.x) * 0.55,
+                             0.16 + (p.y - rest.y) * 0.55,
+                             0.14 + (p.z - rest.z) * 0.55);
+}
+
+- (void)axs_popBubble:(NSString *)text at:(SCNVector3)position {
+    if (text.length == 0 || self.axs_deskcat_bubbles.count == 0) return;
+    NSUInteger index = self.axs_deskcat_bubbleIndex % self.axs_deskcat_bubbles.count;
+    self.axs_deskcat_bubbleIndex = index + 1;
+    SCNNode *holder = self.axs_deskcat_bubbles[index];
+    SCNText *geometry = self.axs_deskcat_bubbleTexts[index];
+    if (![geometry isKindOfClass:[SCNText class]]) return;
     geometry.string = text;
-    SCNNode *node = self.axs_deskcat_bubble;
-    [node removeAllActions];
-    node.hidden = NO;
-    node.opacity = 0.0;
-    node.position = axs_cat_v(0.26, 1.00, 0.12);
-    SCNAction *fade = [SCNAction sequence:@[
-        [SCNAction fadeInWithDuration:0.06],
-        [SCNAction waitForDuration:0.10],
-        [SCNAction fadeOutWithDuration:0.42],
+
+    [holder removeAllActions];
+    holder.hidden = NO;
+    holder.opacity = 1.0;
+    holder.position = position;
+    holder.scale = axs_cat_v(0.6, 0.6, 1.0);
+    SCNAction *pop = [SCNAction sequence:@[
+        [SCNAction scaleTo:1.0 duration:0.12],
+        [SCNAction waitForDuration:0.34],
+        [SCNAction fadeOutWithDuration:0.34],
         [SCNAction runBlock:^(SCNNode *n) { n.hidden = YES; } queue:dispatch_get_main_queue()],
     ]];
-    [node runAction:[SCNAction group:@[ fade, [SCNAction moveByX:0.0 y:0.10 z:0.0 duration:0.58] ]]];
+    SCNAction *rise = [SCNAction sequence:@[
+        [SCNAction waitForDuration:0.30],
+        [SCNAction moveByX:0.0 y:0.07 z:0.0 duration:0.50],
+    ]];
+    [holder runAction:[SCNAction group:@[ pop, rise ]]];
 }
 
 - (void)setAxs_deskcat_paused:(BOOL)paused {
@@ -822,10 +911,14 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
         container.scale = axs_cat_v(1.0, current + (shut - current) * eyeEase, 1.0);
     }
 
-    // 按键联动：前爪跟着压
-    _pawPress += (_pawTarget - _pawPress) * MIN(1.0, dt * 14.0);
-    self.axs_deskcat_pawLeft.position = axs_cat_v(-0.13, 0.075 + _pawPress, 0.19);
-    self.axs_deskcat_pawRight.position = axs_cat_v(0.13, 0.075 + _pawPress, 0.19);
+    // 前爪：有键按下就伸到那个键上，松开后回位；腿跟着走一半。
+    CGFloat pawEase = MIN(1.0, dt * 26.0);
+    SCNVector3 leftTarget = (now < _pawUntilLeft) ? _pawTargetLeft : _pawRestLeft;
+    SCNVector3 rightTarget = (now < _pawUntilRight) ? _pawTargetRight : _pawRestRight;
+    [self axs_movePaw:self.axs_deskcat_pawLeft leg:self.axs_deskcat_legLeft
+                   to:leftTarget rest:_pawRestLeft ease:pawEase];
+    [self axs_movePaw:self.axs_deskcat_pawRight leg:self.axs_deskcat_legRight
+                   to:rightTarget rest:_pawRestRight ease:pawEase];
 
     // 耳朵偶尔抖一下
     _earTwitchTimer -= dt;
