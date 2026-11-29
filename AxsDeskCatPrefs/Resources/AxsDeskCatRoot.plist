@@ -57,7 +57,7 @@
             <key>cell</key><string>PSGroupCell</string>
             <key>label</key><string>说明</string>
             <key>footerText</key>
-            <string>猫是 SpringBoard 里的透明浮层：只有猫身上那一小块吃触摸，其余位置触摸直接穿过去，也不会抢走输入框焦点。WebGL 在后台会降帧，锁屏后完全停下。</string>
+            <string>猫是 SpringBoard 里的透明浮层：只有猫身上那一小块吃触摸，其余位置触摸直接穿过去，也不会抢走输入框焦点。渲染由 SceneKit 在本进程完成，锁屏后完全停下。</string>
         </dict>
     </array>
 </dict>

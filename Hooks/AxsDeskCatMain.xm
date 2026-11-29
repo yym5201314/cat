@@ -4,7 +4,7 @@
 #import "AxsDeskCatController.h"
 
 // 猫是全局浮层，只有 SpringBoard 能压在所有 App 之上。
-// 网页（three.js / WebGL）跑在独立 WebContent 进程里，它崩了不会带走 SpringBoard。
+// 渲染用 SceneKit 在本进程内完成：SpringBoard 里跑 WKWebView 时，WebContent 会被系统直接终止。
 %hook SpringBoard
 
 - (void)applicationDidFinishLaunching:(id)application {

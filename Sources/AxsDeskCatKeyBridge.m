@@ -61,7 +61,7 @@ static CFDataRef axs_deskcat_key_callout(CFMessagePortRef port, SInt32 msgid, CF
     self.axs_deskcat_port = port;
     CFRunLoopSourceRef source = CFMessagePortCreateRunLoopSource(kCFAllocatorDefault, port, 0);
     if (source) {
-        // 收报回到主 run loop，后面可以直接动 WebKit。
+        // 收报回到主 run loop，后面可以直接改场景。
         CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
         CFRelease(source);
     }
