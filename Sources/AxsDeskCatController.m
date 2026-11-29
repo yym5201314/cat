@@ -40,6 +40,29 @@ static NSArray<NSString *> *axs_deskcat_sleepNames(void) {
     return @[@"1 分钟", @"2 分钟", @"5 分钟", @"15 分钟", @"几乎不睡"];
 }
 
+/// WebContent 在 SpringBoard 里被系统终止时要分清是哪一层：
+/// 先用内联 HTML 证明进程本身能活，再加载 jbroot 里的真实页面证明资源读得到。
+typedef NS_ENUM(NSInteger, AxsDeskCatProbeStage) {
+    AxsDeskCatProbeStageInline = 1,
+    AxsDeskCatProbeStagePage = 2,
+};
+
+/// 不含外部资源、不跑任何前端脚本的空白页，只用来验证 WebContent 进程。
+static NSString *axs_deskcat_probeHTML(void) {
+    return @"<!doctype html><html><head><meta charset='utf-8'>"
+           "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+           "</head><body style='margin:0;background:transparent'></body></html>";
+}
+
+/// 内联页里的自检：WebGL / 2D canvas 在这一层能不能用，直接决定猫画不画得出来。
+static NSString *axs_deskcat_probeScript(void) {
+    return @"(function(){var r={url:location.href};"
+            "try{var g=document.createElement('canvas').getContext('webgl');"
+            "r.webgl=g?String(g.getParameter(g.VERSION)):'null';}catch(e){r.webgl='err:'+e.message}"
+            "try{r.canvas2d=!!document.createElement('canvas').getContext('2d')}catch(e){r.canvas2d='err'}"
+            "return JSON.stringify(r)})()";
+}
+
 /// 只有身体椭圆和桌上键盘那一条吃触摸，其余位置继续穿透给下面的 App。
 @interface AxsDeskCatContainerView : UIView
 @end
@@ -77,6 +100,11 @@ static NSArray<NSString *> *axs_deskcat_sleepNames(void) {
 // WebContent 被系统终止后的重载护栏：同一时间窗内最多重载几次，之后停手。
 @property (nonatomic, assign) NSInteger axs_deskcat_reloadAttempts;
 @property (nonatomic, assign) NSTimeInterval axs_deskcat_lastReloadAt;
+// 当前加载到哪一层，以及这一层是否已经有结果（看门狗据此判断要不要动手）。
+@property (nonatomic, assign) AxsDeskCatProbeStage axs_deskcat_stage;
+@property (nonatomic, assign) BOOL axs_deskcat_stageFinished;
+// 真实页面的 web 目录（可能是从安装目录复制出来的那份）。
+@property (nonatomic, copy) NSString *axs_deskcat_webRoot;
 
 // 私有方法先声明：锁屏通知的 C 回调在 @implementation 之前，需要看到这些签名。
 - (void)axs_deskcat_updateVisibilityForLockState;
@@ -85,6 +113,8 @@ static NSArray<NSString *> *axs_deskcat_sleepNames(void) {
 - (void)axs_deskcat_preferencesChanged:(NSNotification *)note;
 - (void)axs_deskcat_orientationChanged:(NSNotification *)note;
 - (void)axs_deskcat_abandonWebView:(NSString *)reason;
+- (void)axs_deskcat_startStage:(AxsDeskCatProbeStage)stage;
+- (void)axs_deskcat_logPageDiagnostics;
 @end
 
 static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void *observer,
@@ -255,40 +285,128 @@ static void axs_deskcat_log(NSString *format, ...) {
     [self axs_deskcat_layoutCat];
 
     NSString *root = axs_deskcat_assetRoot();
-    NSURL *rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
-    NSURL *indexURL = [rootURL URLByAppendingPathComponent:@"web/index.html"];
+    NSURL *indexURL = [NSURL fileURLWithPath:[root stringByAppendingPathComponent:@"web/index.html"]];
     BOOL hasIndex = [[NSFileManager defaultManager] fileExistsAtPath:indexURL.path];
-    axs_deskcat_log(@"启动：scene=%@ window=%@ container=%@ index=%@ 存在=%d",
+    // 真读一次首页：存在不等于读得到，SpringBoard 的沙盒和 WebContent 的沙盒是两套。
+    NSData *sample = hasIndex ? [NSData dataWithContentsOfFile:indexURL.path] : nil;
+    // WebKit 的数据目录落在进程 home 下，home 不对时 WebContent 根本起不来，先记下来。
+    axs_deskcat_log(@"进程：%@ home=%@", [NSProcessInfo processInfo].processName, NSHomeDirectory());
+    axs_deskcat_log(@"启动：scene=%@ window=%@ container=%@ index=%@ 存在=%d 可读=%d 字节=%lu",
                     NSStringFromCGRect(scene.coordinateSpace.bounds),
                     NSStringFromCGRect(self.axs_deskcat_window.bounds),
                     NSStringFromCGRect(self.axs_deskcat_container.frame),
-                    indexURL.path, hasIndex);
-    if (!hasIndex) {
-        axs_deskcat_log(@"缺少网页资源，无法加载");
-        return;
-    }
+                    indexURL.path, hasIndex, sample != nil, (unsigned long)sample.length);
     // 先让窗口可见再加载：WebKit 认为视图不在可见窗口里时，可能根本不保留 WebContent 进程。
     self.axs_deskcat_window.hidden = NO;
     axs_deskcat_log(@"窗口已显示：hidden=%d level=%.0f", self.axs_deskcat_window.hidden,
                     self.axs_deskcat_window.windowLevel);
-    [self.axs_deskcat_web loadFileURL:indexURL allowingReadAccessToURL:rootURL];
 
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        if (!weakSelf.axs_deskcat_pageReady) {
-            [weakSelf axs_deskcat_abandonWebView:@"8 秒内页面未加载完成（WebContent 大概率被系统限制）"];
-        }
-    });
+    // 不直接上真实页面：先跑内联空白页，把「WebContent 进程活不下来」和「资源读不到」分开。
+    [self axs_deskcat_startStage:AxsDeskCatProbeStageInline];
 
     // 不调用 makeKeyAndVisible：那会把猫窗变成 key window，抢走正在打字的焦点。
     [self.axs_deskcat_window setNeedsLayout];
     [self.axs_deskcat_window layoutIfNeeded];
 }
 
+#pragma mark - 加载阶段
+
+// 资源装在 jbroot（/private/preboot/...）里，SpringBoard 自己和 WebContent 的沙盒不一定都放行。
+// 先复制一份到 SpringBoard 写得动的目录（就放在 state.plist 旁边），复制失败再退回原始路径。
+- (NSString *)axs_deskcat_prepareWebRoot {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *sourceRoot = [axs_deskcat_assetRoot() stringByAppendingPathComponent:@"web"];
+    NSString *sourceIndex = [sourceRoot stringByAppendingPathComponent:@"index.html"];
+    if (![fm fileExistsAtPath:sourceIndex]) return nil;
+
+    NSString *destRoot = [[axs_deskcat_statePath() stringByDeletingLastPathComponent]
+                          stringByAppendingPathComponent:@"web"];
+    NSString *destIndex = [destRoot stringByAppendingPathComponent:@"index.html"];
+    NSDate *sourceDate = [fm attributesOfItemAtPath:sourceIndex error:NULL].fileModificationDate;
+    NSDate *destDate = [fm attributesOfItemAtPath:destIndex error:NULL].fileModificationDate;
+    BOOL sameVersion = destDate && sourceDate &&
+        [destDate compare:sourceDate] != NSOrderedAscending &&
+        [fm fileExistsAtPath:[destRoot stringByAppendingPathComponent:@"src/three.min.js"]];
+    if (sameVersion) return destRoot;
+
+    // 先复制到临时目录再整体替换，避免中途被杀留下半个网页。
+    NSString *tmpRoot = [destRoot stringByAppendingString:@".tmp"];
+    [fm removeItemAtPath:tmpRoot error:NULL];
+    [fm createDirectoryAtPath:[tmpRoot stringByDeletingLastPathComponent]
+  withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSError *error = nil;
+    if (![fm copyItemAtPath:sourceRoot toPath:tmpRoot error:&error]) {
+        axs_deskcat_log(@"复制网页资源失败：%@", error.localizedDescription);
+        return nil;
+    }
+    [fm removeItemAtPath:destRoot error:NULL];
+    if (![fm moveItemAtPath:tmpRoot toPath:destRoot error:&error]) {
+        axs_deskcat_log(@"替换网页资源失败：%@", error.localizedDescription);
+        return nil;
+    }
+    axs_deskcat_log(@"网页资源已复制到 %@", destRoot);
+    return destRoot;
+}
+
+- (void)axs_deskcat_startStage:(AxsDeskCatProbeStage)stage {
+    if (!self.axs_deskcat_web) return;
+    self.axs_deskcat_stage = stage;
+    self.axs_deskcat_stageFinished = NO;
+
+    if (stage == AxsDeskCatProbeStageInline) {
+        axs_deskcat_log(@"诊断 1/2：内联空页（不读文件、不跑前端脚本）");
+        [self.axs_deskcat_web loadHTMLString:axs_deskcat_probeHTML() baseURL:nil];
+    } else {
+        if (!self.axs_deskcat_webRoot) {
+            NSString *root = [self axs_deskcat_prepareWebRoot];
+            if (!root) {
+                root = [axs_deskcat_assetRoot() stringByAppendingPathComponent:@"web"];
+                axs_deskcat_log(@"改用原始资源路径 %@", root);
+            }
+            self.axs_deskcat_webRoot = root;
+        }
+        NSURL *rootURL = [NSURL fileURLWithPath:self.axs_deskcat_webRoot isDirectory:YES];
+        NSURL *indexURL = [rootURL URLByAppendingPathComponent:@"index.html"];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:indexURL.path]) {
+            axs_deskcat_log(@"诊断 2/2：缺少 %@，停止加载", indexURL.path);
+            [self axs_deskcat_abandonWebView:@"缺少网页资源"];
+            return;
+        }
+        axs_deskcat_log(@"诊断 2/2：加载真实页面 %@", indexURL.path);
+        [self.axs_deskcat_web loadFileURL:indexURL allowingReadAccessToURL:rootURL];
+    }
+
+    // 每个阶段单独看门狗：阶段切走后旧定时器必须失效，否则会把正在加载的页面误判成卡死。
+    AxsDeskCatProbeStage expected = stage;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        AxsDeskCatController *controller = weakSelf;
+        if (!controller) return;
+        if (controller.axs_deskcat_stage != expected || controller.axs_deskcat_stageFinished) return;
+        [controller axs_deskcat_abandonWebView:
+            [NSString stringWithFormat:@"诊断 %ld 在 8 秒内没有加载完成", (long)expected]];
+    });
+}
+
+- (void)axs_deskcat_logPageDiagnostics {
+    if (!self.axs_deskcat_web || !self.axs_deskcat_pageReady) return;
+    NSString *script =
+        @"(function(){var c=document.querySelector('canvas');var r={"
+         "canvas:!!c,w:c?Math.round(c.width):0,h:c?Math.round(c.height):0,"
+         "stage:!!document.getElementById('stage'),ios:!!window.__ios,three:!!window.THREE};"
+         "try{var g=document.createElement('canvas').getContext('webgl');"
+         "r.webgl=g?String(g.getParameter(g.VERSION)):'null';}catch(e){r.webgl='err:'+e.message}"
+         "return JSON.stringify(r)})()";
+    [self.axs_deskcat_web evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        axs_deskcat_log(@"页面自检：%@ 错误=%@", result, error.localizedDescription);
+    }];
+}
+
 // 页面起不来（SpringBoard 里 WebContent 被系统限制）时彻底拆掉 WebView，
 // 而不是只隐藏窗口：只要 WebView 还在，WebKit 就可能继续重试、继续吃 CPU。
 - (void)axs_deskcat_abandonWebView:(NSString *)reason {
+    if (!self.axs_deskcat_web) return;
     axs_deskcat_log(@"放弃 WebView：%@", reason);
     [self.axs_deskcat_web stopLoading];
     [self.axs_deskcat_web removeFromSuperview];
@@ -486,24 +604,53 @@ static void axs_deskcat_log(NSString *format, ...) {
 
 #pragma mark - WKNavigationDelegate
 
+// 加载的每一步都留一条记录，日志里才能看出是「进程没起来」还是「起来了但没内容」。
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    axs_deskcat_log(@"开始加载：阶段=%ld", (long)self.axs_deskcat_stage);
+}
+
+- (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    axs_deskcat_log(@"收到内容：阶段=%ld", (long)self.axs_deskcat_stage);
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    self.axs_deskcat_stageFinished = YES;
+
+    if (self.axs_deskcat_stage == AxsDeskCatProbeStageInline) {
+        // 内联空页能走到这里，说明 WebContent 进程本身是活的，问题只可能在资源或前端。
+        __weak typeof(self) weakSelf = self;
+        [webView evaluateJavaScript:axs_deskcat_probeScript() completionHandler:^(id result, NSError *error) {
+            axs_deskcat_log(@"诊断 1/2 通过：%@ 错误=%@", result, error.localizedDescription);
+            [weakSelf axs_deskcat_startStage:AxsDeskCatProbeStagePage];
+        }];
+        return;
+    }
+
     self.axs_deskcat_pageReady = YES;
     // 注意：这里不要清零重载计数。否则「加载成功→立刻被杀→重载」会每轮清零，护栏失效。
     axs_deskcat_log(@"页面加载完成 URL=%@", webView.URL.path);
     // 页面刚加载完，cat.js 还没起，config 是 boot 的触发点，必须重发一次。
     self.axs_deskcat_configSent = NO;
+    __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{ [self axs_deskcat_applyPreferences]; });
+                   dispatch_get_main_queue(), ^{ [weakSelf axs_deskcat_applyPreferences]; });
+    // 前端自己没画出来时，靠这份自检区分「WebGL 不可用」和「脚本没跑起来」。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [weakSelf axs_deskcat_logPageDiagnostics]; });
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation
         withError:(NSError *)error {
-    axs_deskcat_log(@"首次加载失败：%@", error.localizedDescription);
+    axs_deskcat_log(@"首次加载失败：阶段=%ld domain=%@ code=%ld 详情=%@",
+                    (long)self.axs_deskcat_stage, error.domain, (long)error.code,
+                    error.localizedDescription);
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation
         withError:(NSError *)error {
-    axs_deskcat_log(@"加载失败：%@", error.localizedDescription);
+    axs_deskcat_log(@"加载失败：阶段=%ld domain=%@ code=%ld 详情=%@",
+                    (long)self.axs_deskcat_stage, error.domain, (long)error.code,
+                    error.localizedDescription);
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
@@ -511,6 +658,9 @@ static void axs_deskcat_log(NSString *format, ...) {
     // （缺 com.apple.runningboard.assertions.webkit 断言权限）。无脑 reload 会形成
     // 「拉起→被杀→重载」死循环，把 SpringBoard CPU 打满，所以这里必须限次并停手。
     self.axs_deskcat_pageReady = NO;
+    self.axs_deskcat_stageFinished = YES;
+    axs_deskcat_log(@"WebContent 被终止：阶段=%ld URL=%@ title=%@",
+                    (long)self.axs_deskcat_stage, webView.URL.path, webView.title);
     NSTimeInterval now = CACurrentMediaTime();
     if (now - self.axs_deskcat_lastReloadAt > 10.0) self.axs_deskcat_reloadAttempts = 0;
     self.axs_deskcat_lastReloadAt = now;
@@ -521,7 +671,8 @@ static void axs_deskcat_log(NSString *format, ...) {
     }
     self.axs_deskcat_reloadAttempts += 1;
     axs_deskcat_log(@"WebContent 被终止，第 %ld 次重载", (long)self.axs_deskcat_reloadAttempts);
-    [webView reload];
+    // 重跑当前这一层，而不是 reload：内联阶段 reload 会丢掉 loadHTMLString 的正文。
+    [self axs_deskcat_startStage:self.axs_deskcat_stage];
 }
 
 #pragma mark - 输入
