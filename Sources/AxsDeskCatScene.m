@@ -110,7 +110,6 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 
 @property (nonatomic, strong) SCNView *axs_deskcat_view;
 @property (nonatomic, strong) SCNScene *axs_deskcat_scene;
-@property (nonatomic, strong) SCNNode *axs_deskcat_camera;
 
 // 需要按毛色重画的节点
 @property (nonatomic, strong) NSMutableArray<SCNNode *> *axs_deskcat_furNodes;
@@ -149,7 +148,6 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
 
 @implementation AxsDeskCatScene {
     NSTimeInterval _lastTime;
-    BOOL _hasRenderedFrame;
     CGFloat _clock;
     CGFloat _blinkTimer;
     CGFloat _blinkCooldown;
@@ -237,7 +235,6 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     node.position = axs_cat_v(0, 0.66, 2.05);
     node.eulerAngles = axs_cat_v(-0.12, 0, 0);
     [self.axs_deskcat_scene.rootNode addChildNode:node];
-    self.axs_deskcat_camera = node;
     self.axs_deskcat_view.pointOfView = node;
 }
 
@@ -499,10 +496,6 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     if (keys.count) [self axs_noteInteraction];
 }
 
-- (BOOL)axs_deskcat_hasRenderedFrame {
-    return _hasRenderedFrame;
-}
-
 - (void)setAxs_deskcat_paused:(BOOL)paused {
     _axs_deskcat_paused = paused;
     self.axs_deskcat_view.playing = !paused;
@@ -617,12 +610,6 @@ static SCNNode *axs_cat_cylinder(CGFloat radius, CGFloat height, UIColor *color)
     _lastTime = time;
     if (dt > 0.25) dt = 0.25;      // 卡顿或后台回来时别让动作跳帧
     [self axs_tick:dt];
-}
-
-// 只用来打标记：SpringBoard 里 SceneKit 能不能真的画出东西，日志里要能看到。
-- (void)renderer:(id<SCNSceneRenderer>)renderer didRenderScene:(SCNScene *)scene
-          atTime:(NSTimeInterval)time {
-    if (!_hasRenderedFrame) _hasRenderedFrame = YES;
 }
 
 - (void)axs_tick:(CGFloat)dt {

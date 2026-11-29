@@ -10,9 +10,8 @@
 #import "AxsDeskCatWindow.h"
 
 #import <math.h>
-#include <stdarg.h>
 
-// 和 cat.js 的取景基准一致：网页按 400x340 设计，iOS 上整体乘一个缩放系数。
+// 猫窗的设计尺寸：SceneKit 相机按 400x340 取景，实际大小乘设置里的缩放系数。
 static const CGFloat kAxsDeskCatBaseWidth = 400.0;
 static const CGFloat kAxsDeskCatBaseHeight = 340.0;
 
@@ -90,33 +89,6 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
                    dispatch_get_main_queue(), ^{
         [controller axs_deskcat_updateVisibilityForLockState];
     });
-}
-
-// 同时写 NSLog 和文件，方便在手机上看看到底卡在哪一步（SpringBoard 的 NSLog 不一定抓得到）。
-static void axs_deskcat_log(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
-static void axs_deskcat_log(NSString *format, ...) {
-    va_list args;
-    va_start(args, format);
-    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
-    va_end(args);
-    NSLog(@"[AxsDeskCat] %@", message);
-
-    NSString *dir = [axs_deskcat_statePath() stringByDeletingLastPathComponent];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
-    NSString *path = [dir stringByAppendingPathComponent:@"AxsDeskCat.log"];
-    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!handle) return;
-    @try {
-        [handle seekToEndOfFile];
-        NSString *line = [NSString stringWithFormat:@"%.3f %@\n", CACurrentMediaTime(), message];
-        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-    } @catch (NSException *e) {
-        (void)e;
-    } @finally {
-        [handle closeFile];
-    }
 }
 
 @implementation AxsDeskCatController
@@ -219,8 +191,7 @@ static void axs_deskcat_log(NSString *format, ...) {
     self.axs_deskcat_container.opaque = NO;
     [self.axs_deskcat_window addSubview:self.axs_deskcat_container];
 
-    // 原生 SceneKit 场景：SpringBoard 里跑不了 WKWebView（WebContent 会被系统直接终止），
-    // 所以猫直接用 SceneKit 画，视图透明、不参与命中。
+    // 场景视图透明、不参与命中，触摸统一交给 GestureView。
     self.axs_deskcat_cat = [AxsDeskCatScene axs_deskcat_scene];
     self.axs_deskcat_cat.axs_deskcat_view.frame = CGRectZero;
     [self.axs_deskcat_container addSubview:self.axs_deskcat_cat.axs_deskcat_view];
@@ -231,28 +202,11 @@ static void axs_deskcat_log(NSString *format, ...) {
 
     [self axs_deskcat_layoutCat];
 
-    axs_deskcat_log(@"启动：scene=%@ window=%@ container=%@",
-                    NSStringFromCGRect(scene.coordinateSpace.bounds),
-                    NSStringFromCGRect(self.axs_deskcat_window.bounds),
-                    NSStringFromCGRect(self.axs_deskcat_container.frame));
     self.axs_deskcat_window.hidden = NO;
-    axs_deskcat_log(@"窗口已显示：hidden=%d level=%.0f", self.axs_deskcat_window.hidden,
-                    self.axs_deskcat_window.windowLevel);
 
     // 不调用 makeKeyAndVisible：那会把猫窗变成 key window，抢走正在打字的焦点。
     [self.axs_deskcat_window setNeedsLayout];
     [self.axs_deskcat_window layoutIfNeeded];
-
-    // 2 秒后回报一次：SceneKit 在 SpringBoard 里到底有没有真的画出帧。
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        AxsDeskCatController *controller = weakSelf;
-        if (!controller) return;
-        axs_deskcat_log(@"场景首帧=%d paused=%d",
-                        [controller.axs_deskcat_cat axs_deskcat_hasRenderedFrame],
-                        controller.axs_deskcat_cat.axs_deskcat_paused);
-    });
 }
 
 #pragma mark - 布局
@@ -286,7 +240,8 @@ static void axs_deskcat_log(NSString *format, ...) {
 
     NSDictionary *state = [self axs_deskcat_savedState];
     CGFloat x, y;
-    if (state[@"x"] && state[@"y"]) {
+    // v2 之前的 x/y 是错误拖动算法写下的位移量（不是猫窗原点），一律不认，回落默认位置。
+    if (state[@"x"] && state[@"y"] && [state[@"v"] integerValue] >= 2) {
         x = [state[@"x"] doubleValue];
         y = [state[@"y"] doubleValue];
     } else {
@@ -323,6 +278,7 @@ static void axs_deskcat_log(NSString *format, ...) {
     NSMutableDictionary *state = [[self axs_deskcat_savedState] mutableCopy];
     state[@"x"] = @((NSInteger)lround(CGRectGetMinX(self.axs_deskcat_container.frame)));
     state[@"y"] = @((NSInteger)lround(CGRectGetMinY(self.axs_deskcat_container.frame)));
+    state[@"v"] = @2;
     [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                               withIntermediateDirectories:YES
                                                attributes:nil
@@ -368,7 +324,6 @@ static void axs_deskcat_log(NSString *format, ...) {
 - (void)axs_deskcat_updateVisibilityForLockState {
     if (!self.axs_deskcat_window) return;
     AxsDeskCatConfig *config = [AxsDeskCatConfig axs_deskcat_shared];
-    // 原生场景不需要区分「诊断阶段」：没有页面要等，锁屏就暂停渲染。
     BOOL visible = [config axs_deskcat_isEnabled];
     if (!self.axs_deskcat_cat) visible = NO;
 
@@ -384,13 +339,7 @@ static void axs_deskcat_log(NSString *format, ...) {
     // 不可见时停掉渲染：SceneKit 不停会一直按 30fps 白耗电。
     self.axs_deskcat_cat.axs_deskcat_paused = !visible;
 
-    BOOL wasHidden = self.axs_deskcat_window.hidden;
     self.axs_deskcat_window.hidden = !visible;
-    if (wasHidden != self.axs_deskcat_window.hidden) {
-        axs_deskcat_log(@"窗口可见性：hidden=%d locked=%d enabled=%d",
-                        self.axs_deskcat_window.hidden, locked,
-                        [config axs_deskcat_isEnabled]);
-    }
 }
 
 #pragma mark - 输入

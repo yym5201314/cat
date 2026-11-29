@@ -13,8 +13,4 @@
  * key window，所以不会把用户正在打字的输入框顶掉、也不会收起键盘。
  */
 @interface AxsDeskCatWindow : UIWindow
-
-/// 全屏拦截（弹 action sheet 时临时打开，否则弹窗自己也点不到）。
-@property (nonatomic, assign) BOOL axs_deskcat_allowsFullInteraction;
-
 @end

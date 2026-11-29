@@ -15,9 +15,6 @@
 /// 窗口不可见（锁屏 / 收起）时暂停渲染，避免空转耗电。
 @property (nonatomic, assign) BOOL axs_deskcat_paused;
 
-/// 是否已经出过至少一帧：用来判断 SceneKit 在 SpringBoard 里到底有没有画出来。
-@property (nonatomic, readonly) BOOL axs_deskcat_hasRenderedFrame;
-
 - (void)axs_deskcat_setCoat:(NSString *)coatID;
 - (void)axs_deskcat_setSleepMinutes:(CGFloat)minutes;
 - (void)axs_deskcat_setShowsDesk:(BOOL)shows;

@@ -94,7 +94,10 @@ static const NSTimeInterval kAxsDeskCatLongPressDelay = 0.65;
         if (fabs(screen.x - _axs_deskcatDownScreen.x) + fabs(screen.y - _axs_deskcatDownScreen.y) > kAxsDeskCatDragSlop) {
             [self axs_deskcat_cancelLongPress];
             _axs_deskcatDragging = YES;
-            CGPoint origin = self.window.frame.origin;
+            // 基准必须是猫窗自己的原点（本视图铺满猫窗，转成窗口坐标即猫窗原点）。
+            // 用 self.window.frame.origin 的话它恒为 (0,0)，算出来的是位移量，
+            // 猫会先跳到左上角、松手后把左上角当位置存下来。
+            CGPoint origin = [self convertPoint:CGPointZero toView:self.window];
             _axs_deskcatGrabOffset = CGPointMake(screen.x - origin.x, screen.y - origin.y);
         }
     }

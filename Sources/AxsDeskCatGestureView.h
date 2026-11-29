@@ -18,10 +18,8 @@
 /**
  * 覆盖在猫窗上的透明触摸层。
  *
- * mac 版是靠 CGEventTap 旁听全局鼠标、再合成 DOM 事件喂给 cat.js；
- * iOS 上没有全局鼠标，触摸本身就在猫身上，所以这里只做同一件事：
- * 把一次触摸翻译成 cat.js 认识的 pointerdown / pointermove / pointerup。
- * 网页那一侧（cat.js、glue.js）完全不用改。
+ * iOS 上没有全局鼠标，触摸本身就在猫身上，所以这里只做一件事：
+ * 把一次触摸翻译成场景认识的按下 / 移动 / 抬起，再叠上双击、拖动、长按。
  */
 @interface AxsDeskCatGestureView : UIView
 @property (nonatomic, weak) id<AxsDeskCatInputHandler> axs_deskcat_handler;

@@ -14,10 +14,6 @@
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha < 0.01) return nil;
 
-    if (self.axs_deskcat_allowsFullInteraction) {
-        return [super hitTest:point withEvent:event];
-    }
-
     // 弹窗被塞进本窗口时才放开整屏命中；系统多数情况下给弹窗单开一个窗口，
     // 那种情况继续穿透即可，弹窗自己能收到触摸。
     UIViewController *presented = self.rootViewController.presentedViewController;
