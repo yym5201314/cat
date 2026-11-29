@@ -19,8 +19,10 @@
 - (void)deleteBackward;
 @end
 
-// 锁屏状态查询：只用来判断现在该不该隐藏窗口，拿不到就按「不隐藏」处理。
-@interface SBLockScreenManager : NSObject
+// 锁屏状态查询用的 SBLockScreenManager 是 SpringBoard 私有类，SDK 不导出符号，
+// 直接写 @interface 再按类名调用会在链接阶段报 undefined symbol。这里只声明协议，
+// 由 .m 里用 NSClassFromString(@"SBLockScreenManager") 运行时获取实例，拿不到就按「不隐藏」处理。
+@protocol AxsDeskCatLockScreenManager <NSObject>
 + (instancetype)sharedInstance;
 - (BOOL)isUILocked;
 @end

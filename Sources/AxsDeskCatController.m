@@ -354,7 +354,9 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
     AxsDeskCatConfig *config = [AxsDeskCatConfig axs_deskcat_shared];
     BOOL visible = [config axs_deskcat_isEnabled];
     if (visible && [config axs_deskcat_pausesWhenLocked]) {
-        id manager = [SBLockScreenManager sharedInstance];
+        // SBLockScreenManager 是 SpringBoard 私有类，SDK 不导出符号，只能用运行时查找。
+        Class lockManagerClass = NSClassFromString(@"SBLockScreenManager");
+        id<AxsDeskCatLockScreenManager> manager = [(id<AxsDeskCatLockScreenManager>)lockManagerClass sharedInstance];
         if ([manager respondsToSelector:@selector(isUILocked)] && [manager isUILocked]) {
             visible = NO;
         }
