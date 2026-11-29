@@ -536,19 +536,27 @@ static void axs_deskcat_log(NSString *format, ...) {
     BOOL visible = [config axs_deskcat_isEnabled];
     // WebView 已经被拆掉（页面起不来）时不要再把空窗口显示出来。
     if (!self.axs_deskcat_web) visible = NO;
-    if (visible && [config axs_deskcat_pausesWhenLocked]) {
+
+    BOOL locked = NO;
+    if ([config axs_deskcat_pausesWhenLocked]) {
         // SBLockScreenManager 是 SpringBoard 私有类，SDK 不导出符号，只能用运行时查找。
         Class lockManagerClass = NSClassFromString(@"SBLockScreenManager");
         id<AxsDeskCatLockScreenManager> manager = [(id<AxsDeskCatLockScreenManager>)lockManagerClass sharedInstance];
-        if ([manager respondsToSelector:@selector(isUILocked)] && [manager isUILocked]) {
-            visible = NO;
-        }
+        if ([manager respondsToSelector:@selector(isUILocked)]) locked = [manager isUILocked];
     }
+    // 页面还没起来（诊断阶段）时不按锁屏隐藏窗口：视图一藏，WebKit 可能干脆不起 WebContent，
+    // 那样日志里就分不清「系统限制」还是「我们自己把窗口藏了」。
+    BOOL probing = !self.axs_deskcat_pageReady;
+    if (locked && !probing) visible = NO;
+
     // 隐藏窗口会让 WebKit 把页面标成不可见，rAF 随之停下，锁屏时不再白耗电。
-    if (self.axs_deskcat_window.hidden == visible) {
-        axs_deskcat_log(@"窗口可见性变化：visible=%d enabled=%d", visible, [config axs_deskcat_isEnabled]);
-    }
+    BOOL wasHidden = self.axs_deskcat_window.hidden;
     self.axs_deskcat_window.hidden = !visible;
+    if (wasHidden != self.axs_deskcat_window.hidden) {
+        axs_deskcat_log(@"窗口可见性：hidden=%d locked=%d probing=%d enabled=%d",
+                        self.axs_deskcat_window.hidden, locked, probing,
+                        [config axs_deskcat_isEnabled]);
+    }
 }
 
 #pragma mark - 网页通信

@@ -28,5 +28,5 @@ AxsDeskCatKeys_LIBRARIES = substrate
 
 include $(THEOS_MAKE_PATH)/tweak.mk
 
-SUBPROJECTS += AxsDeskCatPrefs
+SUBPROJECTS += AxsDeskCatPrefs agent
 include $(THEOS_MAKE_PATH)/aggregate.mk
