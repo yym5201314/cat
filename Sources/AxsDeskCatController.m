@@ -10,6 +10,7 @@
 
 #import <WebKit/WebKit.h>
 #import <math.h>
+#include <stdarg.h>
 
 // 和 cat.js 的取景基准一致：网页按 400x340 设计，iOS 上整体乘一个缩放系数。
 static const CGFloat kAxsDeskCatBaseWidth = 400.0;
@@ -73,6 +74,9 @@ static NSArray<NSString *> *axs_deskcat_sleepNames(void) {
 @property (nonatomic, assign) CGFloat axs_deskcat_lastSleep;
 @property (nonatomic, copy) NSString *axs_deskcat_lastCoat;
 @property (nonatomic, assign) NSTimeInterval axs_deskcat_lastPointerAt;
+// WebContent 被系统终止后的重载护栏：同一时间窗内最多重载几次，之后停手。
+@property (nonatomic, assign) NSInteger axs_deskcat_reloadAttempts;
+@property (nonatomic, assign) NSTimeInterval axs_deskcat_lastReloadAt;
 
 // 私有方法先声明：锁屏通知的 C 回调在 @implementation 之前，需要看到这些签名。
 - (void)axs_deskcat_updateVisibilityForLockState;
@@ -80,6 +84,7 @@ static NSArray<NSString *> *axs_deskcat_sleepNames(void) {
 - (void)axs_deskcat_layoutDidChange;
 - (void)axs_deskcat_preferencesChanged:(NSNotification *)note;
 - (void)axs_deskcat_orientationChanged:(NSNotification *)note;
+- (void)axs_deskcat_abandonWebView:(NSString *)reason;
 @end
 
 static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void *observer,
@@ -89,6 +94,33 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
                    dispatch_get_main_queue(), ^{
         [controller axs_deskcat_updateVisibilityForLockState];
     });
+}
+
+// 同时写 NSLog 和文件，方便在手机上看看到底卡在哪一步（SpringBoard 的 NSLog 不一定抓得到）。
+static void axs_deskcat_log(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+static void axs_deskcat_log(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    NSLog(@"[AxsDeskCat] %@", message);
+
+    NSString *dir = [axs_deskcat_statePath() stringByDeletingLastPathComponent];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *path = [dir stringByAppendingPathComponent:@"AxsDeskCat.log"];
+    if (![fm fileExistsAtPath:path]) [fm createFileAtPath:path contents:nil attributes:nil];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) return;
+    @try {
+        [handle seekToEndOfFile];
+        NSString *line = [NSString stringWithFormat:@"%.3f %@\n", CACurrentMediaTime(), message];
+        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    } @catch (NSException *e) {
+        (void)e;
+    } @finally {
+        [handle closeFile];
+    }
 }
 
 @implementation AxsDeskCatController
@@ -193,6 +225,10 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
 
     WKWebViewConfiguration *configuration = [[WKWebViewConfiguration alloc] init];
     configuration.allowsInlineMediaPlayback = YES;
+    // iOS 16.x 上 SharedWorker 会触发 WebContent 被系统终止（RBS 断言失败），Apple 官方给的绕法。
+    WKUserScript *dropSharedWorkers = [[WKUserScript alloc] initWithSource:@"delete window.SharedWorker;"
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO];
+    [configuration.userContentController addUserScript:dropSharedWorkers];
     self.axs_deskcat_web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:configuration];
     self.axs_deskcat_web.opaque = NO;
     self.axs_deskcat_web.backgroundColor = [UIColor clearColor];
@@ -221,17 +257,44 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
     NSString *root = axs_deskcat_assetRoot();
     NSURL *rootURL = [NSURL fileURLWithPath:root isDirectory:YES];
     NSURL *indexURL = [rootURL URLByAppendingPathComponent:@"web/index.html"];
-    if (![[NSFileManager defaultManager] fileExistsAtPath:indexURL.path]) {
-        NSLog(@"[AxsDeskCat] 缺少网页资源：%@", indexURL.path);
+    BOOL hasIndex = [[NSFileManager defaultManager] fileExistsAtPath:indexURL.path];
+    axs_deskcat_log(@"启动：scene=%@ window=%@ container=%@ index=%@ 存在=%d",
+                    NSStringFromCGRect(scene.coordinateSpace.bounds),
+                    NSStringFromCGRect(self.axs_deskcat_window.bounds),
+                    NSStringFromCGRect(self.axs_deskcat_container.frame),
+                    indexURL.path, hasIndex);
+    if (!hasIndex) {
+        axs_deskcat_log(@"缺少网页资源，无法加载");
         return;
     }
+    // 先让窗口可见再加载：WebKit 认为视图不在可见窗口里时，可能根本不保留 WebContent 进程。
+    self.axs_deskcat_window.hidden = NO;
+    axs_deskcat_log(@"窗口已显示：hidden=%d level=%.0f", self.axs_deskcat_window.hidden,
+                    self.axs_deskcat_window.windowLevel);
     [self.axs_deskcat_web loadFileURL:indexURL allowingReadAccessToURL:rootURL];
 
-    self.axs_deskcat_window.hidden = NO;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(8.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (!weakSelf.axs_deskcat_pageReady) {
+            [weakSelf axs_deskcat_abandonWebView:@"8 秒内页面未加载完成（WebContent 大概率被系统限制）"];
+        }
+    });
 
     // 不调用 makeKeyAndVisible：那会把猫窗变成 key window，抢走正在打字的焦点。
     [self.axs_deskcat_window setNeedsLayout];
     [self.axs_deskcat_window layoutIfNeeded];
+}
+
+// 页面起不来（SpringBoard 里 WebContent 被系统限制）时彻底拆掉 WebView，
+// 而不是只隐藏窗口：只要 WebView 还在，WebKit 就可能继续重试、继续吃 CPU。
+- (void)axs_deskcat_abandonWebView:(NSString *)reason {
+    axs_deskcat_log(@"放弃 WebView：%@", reason);
+    [self.axs_deskcat_web stopLoading];
+    [self.axs_deskcat_web removeFromSuperview];
+    self.axs_deskcat_web = nil;
+    self.axs_deskcat_pageReady = NO;
+    self.axs_deskcat_window.hidden = YES;
 }
 
 #pragma mark - 布局
@@ -353,6 +416,8 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
     if (!self.axs_deskcat_window) return;
     AxsDeskCatConfig *config = [AxsDeskCatConfig axs_deskcat_shared];
     BOOL visible = [config axs_deskcat_isEnabled];
+    // WebView 已经被拆掉（页面起不来）时不要再把空窗口显示出来。
+    if (!self.axs_deskcat_web) visible = NO;
     if (visible && [config axs_deskcat_pausesWhenLocked]) {
         // SBLockScreenManager 是 SpringBoard 私有类，SDK 不导出符号，只能用运行时查找。
         Class lockManagerClass = NSClassFromString(@"SBLockScreenManager");
@@ -362,6 +427,9 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
         }
     }
     // 隐藏窗口会让 WebKit 把页面标成不可见，rAF 随之停下，锁屏时不再白耗电。
+    if (self.axs_deskcat_window.hidden == visible) {
+        axs_deskcat_log(@"窗口可见性变化：visible=%d enabled=%d", visible, [config axs_deskcat_isEnabled]);
+    }
     self.axs_deskcat_window.hidden = !visible;
 }
 
@@ -420,15 +488,39 @@ static void axs_deskcat_lock_state_changed(CFNotificationCenterRef center, void 
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     self.axs_deskcat_pageReady = YES;
+    // 注意：这里不要清零重载计数。否则「加载成功→立刻被杀→重载」会每轮清零，护栏失效。
+    axs_deskcat_log(@"页面加载完成 URL=%@", webView.URL.path);
     // 页面刚加载完，cat.js 还没起，config 是 boot 的触发点，必须重发一次。
     self.axs_deskcat_configSent = NO;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{ [self axs_deskcat_applyPreferences]; });
 }
 
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation
+        withError:(NSError *)error {
+    axs_deskcat_log(@"首次加载失败：%@", error.localizedDescription);
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation
+        withError:(NSError *)error {
+    axs_deskcat_log(@"加载失败：%@", error.localizedDescription);
+}
+
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    // WebGL 跑在独立的 WebContent 进程里，它挂了不影响 SpringBoard，重载即可。
+    // iOS 16 的 Dopamine/ellekit 下，SpringBoard 里的 WebContent 常被系统直接终止
+    // （缺 com.apple.runningboard.assertions.webkit 断言权限）。无脑 reload 会形成
+    // 「拉起→被杀→重载」死循环，把 SpringBoard CPU 打满，所以这里必须限次并停手。
     self.axs_deskcat_pageReady = NO;
+    NSTimeInterval now = CACurrentMediaTime();
+    if (now - self.axs_deskcat_lastReloadAt > 10.0) self.axs_deskcat_reloadAttempts = 0;
+    self.axs_deskcat_lastReloadAt = now;
+    if (self.axs_deskcat_reloadAttempts >= 1) {
+        // 重试一次仍被杀，就认定是系统限制，直接拆掉，不再和 WebKit 拉锯。
+        [self axs_deskcat_abandonWebView:@"WebContent 连续被终止"];
+        return;
+    }
+    self.axs_deskcat_reloadAttempts += 1;
+    axs_deskcat_log(@"WebContent 被终止，第 %ld 次重载", (long)self.axs_deskcat_reloadAttempts);
     [webView reload];
 }
 

@@ -19,9 +19,10 @@
 - (void)deleteBackward;
 @end
 
-// 锁屏状态查询用的 SBLockScreenManager 是 SpringBoard 私有类，SDK 不导出符号，
-// 直接写 @interface 再按类名调用会在链接阶段报 undefined symbol。这里只声明协议，
-// 由 .m 里用 NSClassFromString(@"SBLockScreenManager") 运行时获取实例，拿不到就按「不隐藏」处理。
+// 锁屏状态查询用的 SBLockScreenManager 是 SpringBoard 私有类，实现编在 SpringBoard
+// 主程序里，SDK 没有可链接的 framework，直接按类名调用会在链接阶段报
+// _OBJC_CLASS_$_SBLockScreenManager 未定义。签名参照 16.5-api/SBLockScreenManager.h，
+// 只在 .m 里用 NSClassFromString(@"SBLockScreenManager") 运行时取实例，拿不到就按「不隐藏」处理。
 @protocol AxsDeskCatLockScreenManager <NSObject>
 + (instancetype)sharedInstance;
 - (BOOL)isUILocked;
