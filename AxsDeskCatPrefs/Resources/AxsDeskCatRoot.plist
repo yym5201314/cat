@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>title</key><string>桌面小猫</string>
+    <key>items</key>
+    <array>
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>基本设置</string>
+            <key>footerText</key>
+            <string>装好后桌面右下角会出现一只猫。长按猫身可以改毛色、大小和睡觉时间，双击转一圈，按住头是摸它。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>label</key><string>启用小猫</string>
+            <key>key</key><string>enabled</string>
+            <key>defaults</key><string>com.axs.deskcat</string>
+            <key>default</key><true/>
+        </dict>
+
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>行为</string>
+            <key>footerText</key>
+            <string>「输入跟随」需要 AxsDeskCatKeys 那条 dylib 挂到正在打字的 App 上；它没装或没启用时，猫只是不跟着敲键盘，其他行为都正常。</string>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>label</key><string>显示小键盘与鼠标</string>
+            <key>key</key><string>showDesk</string>
+            <key>defaults</key><string>com.axs.deskcat</string>
+            <key>default</key><true/>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>label</key><string>输入跟随（跟着打字）</string>
+            <key>key</key><string>followKeys</string>
+            <key>defaults</key><string>com.axs.deskcat</string>
+            <key>default</key><true/>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>label</key><string>锁屏时暂停渲染</string>
+            <key>key</key><string>pauseOnLock</string>
+            <key>defaults</key><string>com.axs.deskcat</string>
+            <key>default</key><true/>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSSwitchCell</string>
+            <key>label</key><string>锁定位置（触摸穿透）</string>
+            <key>key</key><string>locked</string>
+            <key>defaults</key><string>com.axs.deskcat</string>
+            <key>default</key><false/>
+        </dict>
+        <dict>
+            <key>cell</key><string>PSGroupCell</string>
+            <key>label</key><string>说明</string>
+            <key>footerText</key>
+            <string>猫是 SpringBoard 里的透明浮层：只有猫身上那一小块吃触摸，其余位置触摸直接穿过去，也不会抢走输入框焦点。WebGL 在后台会降帧，锁屏后完全停下。</string>
+        </dict>
+    </array>
+</dict>
+</plist>

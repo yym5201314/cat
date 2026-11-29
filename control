@@ -1,0 +1,11 @@
+Package: com.axs.deskcat
+Name: 桌面小猫
+Version: 5.2.0
+Architecture: iphoneos-arm
+Description: 把 macOS 那只 3D 桌面小猫搬到 iOS：SpringBoard 透明浮层，只吃猫身上那一小块触摸，敲键盘它会跟着按爪子。
+Maintainer: Axs
+Author: Axs
+Section: Axs-Tweaks
+Depends: mobilesubstrate, preferenceloader, firmware (>= 14.0)
+Icon: https://axs66.github.io/pro/icon/deskcat.png
+Sileodepiction: https://axs66.github.io/pro/sileodepiction/deskcat/js.json

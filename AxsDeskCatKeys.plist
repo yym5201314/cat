@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- 软键盘输入只发生在正在打字的那个 App 进程内，所以这条 dylib 必须挂进 App。
+         这里只列常用打字场景；要全局跟随，把常用 App 的 bundle id 继续加进来。
+         不要在这里加 "*"：Filter 不支持通配符，写了也不会生效。 -->
+    <key>Filter</key>
+    <dict>
+        <key>Bundles</key>
+        <array>
+            <string>com.apple.springboard</string>
+            <string>com.apple.mobilesafari</string>
+            <string>com.apple.MobileSMS</string>
+            <string>com.apple.mobilemail</string>
+            <string>com.apple.mobilenotes</string>
+            <string>com.apple.mobilecal</string>
+            <string>com.apple.reminders</string>
+            <string>com.apple.Maps</string>
+            <string>com.apple.Preferences</string>
+            <string>com.apple.mobiletimer</string>
+            <string>com.apple.AppStore</string>
+            <string>com.apple.news</string>
+        </array>
+    </dict>
+</dict>
+</plist>
